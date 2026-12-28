@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Is it Canadian?</title>
+<style>
+:root{--bg:#f3f7f8;--card:#fff;--ink:#132a33;--soft:#526a73;--line:#cbdade;--act:#0b6273;--on:#fff;--yes:#17693c;--some:#85600a;--no:#a3302a}
+@media (prefers-color-scheme:dark){:root{--bg:#0e1b21;--card:#16272f;--ink:#e8f1f3;--soft:#9db3bb;--line:#2e4650;--act:#63c3d4;--on:#06222a;--yes:#6fd39a;--some:#e6bd5c;--no:#ff928a;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:1rem/1.5 system-ui,sans-serif}
+main{max-width:34rem;margin:auto;padding:1rem}
+h1{font-size:1.9rem;margin:.5rem 0}
+h2{font-size:1.15rem;margin:1.5rem 0 .4rem}
+button,input{font:inherit;padding:.7rem 1rem;border-radius:.4rem;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+button{background:var(--act);color:var(--on);border:0;font-weight:600}
+#scan{width:100%;font-size:1.2rem;padding:1rem}
+.row{display:flex;gap:.5rem;margin-top:.6rem}
+input{flex:1;min-width:0}
+video{width:100%;margin-top:.6rem;border-radius:.4rem}
+[hidden]{display:none!important}
+#status{color:var(--soft)}
+.verdict{border-left:.5rem solid var(--c);background:var(--card);padding:.8rem 1rem}
+.verdict strong{display:block;font-size:1.35rem;color:var(--c)}
+dt{font-weight:600;margin-top:.7rem}
+dd{margin:0;overflow-wrap:anywhere}
+img{max-width:8rem;max-height:10rem}
+a{color:var(--act)}
+li{margin:.4rem 0}
+small{color:var(--soft)}
+</style>
+</head>
+<body>
+<main>
+<h1>Is it Canadian?</h1>
+<button id="scan">Scan a barcode</button>
+<video id="video" playsinline muted hidden></video>
+<form class="row" id="form">
+<input id="code" inputmode="numeric" placeholder="Or type the barcode number" aria-label="Barcode number">
+<button>Look up</button>
+</form>
+<p id="status" role="status"></p>
+<div id="result"></div>
+<p><small>Data from <a href="https://world.openfoodfacts.org">Open Food Facts</a>, which volunteers edit. It can be wrong or incomplete, so check the package label.</small></p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/@zxing/browser@0.1.5/umd/zxing-browser.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const API='https://world.openfoodfacts.org';
+let stream,controls,timer,session=0,lookupId=0;
+
+function el(tag,text,parent){const e=document.createElement(tag);if(text)e.textContent=text;parent&&parent.append(e);return e}
+
+function stop(){
+  session++;clearTimeout(timer);
+  controls&&controls.stop();controls=null;
+  stream&&stream.getTracks().forEach(t=>t.stop());stream=null;
+  $('video').hidden=true;$('scan').textContent='Scan a barcode';
+}
+
+function found(code){stop();navigator.vibrate&&navigator.vibrate(80);$('code').value=code;lookup(code)}
+
+async function scan(){
+  if(!$('video').hidden){stop();$('status').textContent='';return}
+  stop();const mine=session,v=$('video');
+  v.hidden=false;$('scan').textContent='Stop scanning';
+  $('status').textContent='Hold the barcode flat and fill most of the picture.';
+  const cam={video:{facingMode:'environment'}};
+  try{
+    const formats=['ean_13','ean_8','upc_a','upc_e'];
+    let native=false;
+    if('BarcodeDetector' in window){
+      const ok=await BarcodeDetector.getSupportedFormats();
+      native=ok.includes('ean_13');
+    }
+    if(native){
+      const s=await navigator.mediaDevices.getUserMedia(cam);
+      if(mine!==session){s.getTracks().forEach(t=>t.stop());return}
+      stream=s;v.srcObject=s;await v.play();
+      const det=new BarcodeDetector({formats});
+      const tick=async()=>{
+        let hits=[];
+        try{hits=await det.detect(v)}catch(e){}
+        if(mine!==session)return;
+        hits.length?found(hits[0].rawValue):timer=setTimeout(tick,200);
+      };
+      tick();
+    }else{
+      const c=await new ZXingBrowser.BrowserMultiFormatReader().decodeFromConstraints(cam,v,r=>{
+        if(r&&mine===session)found(r.getText());
+      });
+      mine===session?controls=c:c.stop();
+    }
+  }catch(e){
+    if(mine!==session)return;
+    stop();$('status').textContent='The camera could not start. Allow camera access, open the page over https, or type the number.';
+  }
+}
+
+async function get(url){
+  const r=await fetch(url);
+  if(!r.ok&&r.status!==404)throw new Error(r.status);
+  return r.json();
+}
+
+function verdict(p){
+  const has=a=>(a||[]).join(' ').toLowerCase();
+  const labels=has(p.labels_tags);
+  const made=`${p.manufacturing_places||''}`;
+  const origin=`${p.origins||''} ${has(p.origins_tags)}`;
+  const ca=/canada|qu[eé]bec|ontario|alberta|manitoba|saskatchewan|british.columbia|nova.scotia|new.brunswick|newfoundland|prince.edward/i;
+  if(/product-of-canada|produit-du-canada/.test(labels))return['Labelled Product of Canada','--yes'];
+  if(/made-in-canada|fabrique-au-canada/.test(labels))return['Labelled Made in Canada','--yes'];
+  if(ca.test(made))return['Listed as manufactured in Canada','--yes'];
+  if(ca.test(origin))return['Lists Canadian ingredients or origin','--some'];
+  if(made.trim()||(p.origins||'').trim())return['Lists a place outside Canada','--no'];
+  return['Origin unknown: check the label','--some'];
+}
+
+async function lookup(raw){
+  const code=raw.replace(/\D/g,''),mine=++lookupId,out=$('result');
+  out.textContent='';
+  if(code.length<8){$('status').textContent='Enter the 8 to 14 digits under the barcode.';return}
+  $('status').textContent='Looking up '+code+'…';
+  try{
+    const d=await get(`${API}/api/v2/product/${code}.json`);
+    if(mine!==lookupId)return;
+    $('status').textContent='';
+    if(d.status!==1){
+      el('p','This product isn’t in the database yet. Check the package label. ',out);
+      const a=el('a','Add it to Open Food Facts',out);a.href=API;
+      return;
+    }
+    show(d.product,code,out);
+  }catch(e){
+    if(mine===lookupId)$('status').textContent='The lookup failed. Check your connection and try again in a minute.';
+  }
+}
+
+function show(p,code,out){
+  const [text,color]=verdict(p);
+  const box=el('div','',out);box.className='verdict';box.style.setProperty('--c',`var(${color})`);
+  el('strong',text,box);el('span',[p.product_name||'Unnamed product',p.brands].filter(Boolean).join(', '),box);
+  if(p.image_front_small_url){const i=el('img','',out);i.src=p.image_front_small_url;i.alt='Front of package'}
+  const dl=el('dl','',out);
+  [['Manufactured in',p.manufacturing_places],['Ingredient origins',p.origins],
+   ['Ingredients',p.ingredients_text_en||p.ingredients_text||p.ingredients_text_fr],
+   ['Allergens',(p.allergens_tags||[]).map(a=>a.replace(/^..:/,'')).join(', ')]]
+  .forEach(([k,v])=>{el('dt',k,dl);el('dd',v||'Not listed',dl)});
+  const link=el('a','See the full record',out);link.href=`${API}/product/${code}`;link.target='_blank';
+  const cats=p.categories_tags||[];
+  if(cats.length){
+    const h=el('h2','Canadian alternatives',out);
+    const b=el('button','Find alternatives',out);
+    const list=el('ul','',out);
+    b.onclick=()=>alternatives(cats[cats.length-1],code,b,list);
+  }
+}
+
+async function alternatives(cat,code,button,list){
+  button.disabled=true;list.textContent='Searching…';
+  const base=`${API}/api/v2/search?categories_tags=${encodeURIComponent(cat)}&page_size=20&fields=code,product_name,brands`;
+  try{
+    const res=await Promise.all(['&manufacturing_places_tags=canada','&origins_tags=en:canada','&labels_tags=en:made-in-canada'].map(q=>get(base+q)));
+    const seen=new Set([code]);
+    const items=res.flatMap(r=>r.products||[]).filter(x=>x.product_name&&!seen.has(x.code)&&seen.add(x.code)).slice(0,10);
+    list.textContent=items.length?'':'No Canadian alternatives are recorded for this category.';
+    items.forEach(x=>{
+      const a=el('a',[x.product_name,x.brands].filter(Boolean).join(', '),el('li','',list));
+      a.href='#';a.onclick=e=>{e.preventDefault();$('code').value=x.code;lookup(x.code);scrollTo(0,0)};
+    });
+    button.hidden=true;
+  }catch(e){
+    list.textContent='The search failed. Wait a minute and try again.';button.disabled=false;
+  }
+}
+
+$('scan').onclick=scan;
+$('form').onsubmit=e=>{e.preventDefault();stop();lookup($('code').value)};
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&!$('video').hidden)stop()});
+</script>
+</body>
+</html>
